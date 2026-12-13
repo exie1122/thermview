@@ -17,11 +17,11 @@ thermview.exe --demo    built-in simulated sensor
 ## Setup
 
 What this was built and tested with: Waveshare's ESP32-S3 thermal camera module (SenXor MI0802,
-80×62) on Windows 11, over USB.
+80×62) on Windows 11 and macOS 27 (Apple silicon), over USB.
 
 1. Get Thermview: `thermview.exe` from
    [Releases](https://github.com/exie1122/thermview/releases) (Windows x64, unsigned, so
-   SmartScreen may ask once), or build it (below).
+   SmartScreen may ask once), or build it (below). On macOS, build it.
 2. For the Waveshare module, flash the faster firmware and switch the module to USB mode:
    follow the install steps in
    [thermview-firmware](https://github.com/exie1122/thermview-firmware#install). It takes a few
@@ -32,7 +32,7 @@ What this was built and tested with: Waveshare's ESP32-S3 thermal camera module 
    Filter Low or High for less noise; Smooth off shows the real pixels.
 
 Other SenXor boards (Meridian's EVKs) should connect the same way, but only the Waveshare module
-has been tested. Linux and macOS builds should work with `cargo build --release` but are untested.
+has been tested. Linux builds should work with `cargo build --release` but are untested.
 
 ## What it does
 
