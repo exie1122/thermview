@@ -47,13 +47,19 @@ pub struct PortEntry {
     pub senxor: bool,
 }
 
+/// macOS lists each USB serial device twice: `/dev/cu.*` (callout) and `/dev/tty.*` (dial-in).
+/// Only the callout node is for opening a connection, so the dial-in one is left out.
+fn is_dialin_node(port: &str) -> bool {
+    port.starts_with("/dev/tty.")
+}
+
 /// USB serial ports, SenXor devices first.
 pub fn scan_ports() -> Vec<PortEntry> {
     let mut out: Vec<PortEntry> = serialport::available_ports()
         .unwrap_or_default()
         .into_iter()
         .filter_map(|p| match p.port_type {
-            serialport::SerialPortType::UsbPort(u) => {
+            serialport::SerialPortType::UsbPort(u) if !is_dialin_node(&p.port_name) => {
                 let kind = SENXOR_PIDS.iter().find(|x| u.vid == SENXOR_VID && x.0 == u.pid);
                 Some(PortEntry {
                     desc: match kind {
@@ -869,5 +875,12 @@ mod tests {
         assert_eq!(normalize_address("tcp://cam.local").as_deref(), Some("cam.local:3333"));
         assert_eq!(normalize_address(""), None);
         assert!(!is_network("COM3") && !is_network(DEMO_PORT) && !is_network("/dev/ttyACM0"));
+    }
+
+    #[test]
+    fn macos_dialin_nodes_hidden() {
+        assert!(is_dialin_node("/dev/tty.usbmodem1234561"));
+        assert!(!is_dialin_node("/dev/cu.usbmodem1234561"));
+        assert!(!is_dialin_node("/dev/ttyACM0") && !is_dialin_node("/dev/ttyUSB0") && !is_dialin_node("COM3"));
     }
 }
