@@ -3,13 +3,16 @@
 //! With the module's own filters off, each pixel carries about 3.4 K of white noise per frame
 //! (MI0801 at 29 fps). Each pixel keeps a running average of its recent frames. Where the scene
 //! changes by more than the noise can explain, judged over a 5x5 neighbourhood and per pixel, the
-//! average restarts at once, so moving things leave no trail. An edge-preserving blur scaled to the
+//! average restarts at once, so moving things leave no trail. Smaller changes that persist (the
+//! edge of a moving object is only about 2 noise sigmas per frame) are caught by adding up the 3x3
+//! evidence over a few frames (a CUSUM test). An edge-preserving blur scaled to the
 //! noise each pixel still carries then smooths pixels whose average is young, i.e. things that just
 //! moved, and barely touches pixels that have averaged many frames.
 //!
 //! Tuned on recorded frames from the user's module with a synthetic moving warm object (see
-//! README): Low cuts still-scene noise from 34 dK to about 1.5 dK frame to frame, High to about
-//! 0.8 dK, and neither leaves a measurable trail.
+//! README): Low cuts still-scene noise from 34 dK to about 1.6 dK frame to frame, High to about
+//! 0.9 dK, and neither leaves a measurable trail. The CUSUM test cut the error inside a slowly moving
+//! warm object by about a quarter, most of it along the object's edges.
 
 /// Filter strength: 0 off, 1 low, 2 high.
 #[derive(Clone, Copy)]
@@ -18,12 +21,14 @@ struct Preset {
     wmax: f32,
     /// Blur range scale, in units of the pixel's remaining noise.
     rk: f32,
+    /// Accumulated evidence, in noise sigmas beyond the allowance, that restarts a pixel.
+    cusum_h: f32,
 }
 
 fn preset(level: u8) -> Option<Preset> {
     match level {
-        1 => Some(Preset { wmax: 24.0, rk: 0.8 }),
-        2 => Some(Preset { wmax: 96.0, rk: 1.2 }),
+        1 => Some(Preset { wmax: 24.0, rk: 0.8, cusum_h: 3.0 }),
+        2 => Some(Preset { wmax: 96.0, rk: 1.2, cusum_h: 4.0 }),
         _ => None,
     }
 }
@@ -33,6 +38,8 @@ const T_LO: f32 = 2.0;
 const T_HI: f32 = 4.0;
 /// A single pixel this far outside its noise restarts on its own (small hot objects).
 const PX_HI: f32 = 5.0;
+/// Per-frame allowance of the CUSUM test, in noise sigmas of the 3x3 mean change.
+const CUSUM_K: f32 = 1.0;
 /// Blur window radius and spatial sigma, in pixels.
 const RAD: isize = 2;
 const SP: f32 = 1.5;
@@ -54,14 +61,21 @@ pub struct Denoiser {
     g: Vec<f32>,
     tmp: Vec<f32>,
     diffs: Vec<f32>,
-    /// In-bounds pixels in each pixel's 5x5 window (fewer at the edges).
-    n25: Vec<f32>,
+    e3: Vec<f32>,
+    v3: Vec<f32>,
+    /// CUSUM sums of the 3x3 change, upward and downward.
+    cup: Vec<f32>,
+    cdn: Vec<f32>,
 }
 
 impl Denoiser {
     /// Feeds one frame. Returns the denoised frame in deci-Kelvin, or None when the filter is off.
     pub fn process(&mut self, dk: &[u16], w: usize, h: usize, level: u8) -> Option<Vec<f32>> {
-        let Some(p) = preset(level) else {
+        self.process_with(dk, w, h, preset(level))
+    }
+
+    fn process_with(&mut self, dk: &[u16], w: usize, h: usize, p: Option<Preset>) -> Option<Vec<f32>> {
+        let Some(p) = p else {
             self.w = 0;
             return None;
         };
@@ -76,10 +90,11 @@ impl Denoiser {
             self.n = vec![1.0; len];
             self.prev = self.x.clone();
             self.sig = None;
-            for v in [&mut self.e, &mut self.var, &mut self.eb, &mut self.vb, &mut self.g, &mut self.tmp] {
+            for v in [&mut self.e, &mut self.var, &mut self.eb, &mut self.vb, &mut self.g, &mut self.tmp, &mut self.e3, &mut self.v3] {
                 v.resize(len, 0.0);
             }
-            self.n25 = (0..len).map(|i| window_count(i % w, i / w, w, h, 2)).collect();
+            self.cup = vec![0.0; len];
+            self.cdn = vec![0.0; len];
             return Some(self.spatial(p.rk));
         }
 
@@ -99,22 +114,35 @@ impl Denoiser {
             *q = z as f32;
         }
 
-        // 2. Motion score: the change from the running average, over 5x5 and per pixel.
+        // 2. Motion score: the change from the running average, over 5x5, 3x3 and per pixel.
         let s2 = sig * sig;
         for i in 0..len {
             self.e[i] = dk[i] as f32 - self.x[i];
             self.var[i] = s2 * (1.0 + 1.0 / self.n[i]);
         }
         // Windows hold only in-bounds pixels, so edge pixels are judged on the samples they have.
+        // A window's mean change over its noise is sum(e) / sqrt(sum(var)) whatever its size.
         box_sum(&self.e, w, h, 2, &mut self.tmp, &mut self.eb);
         box_sum(&self.var, w, h, 2, &mut self.tmp, &mut self.vb);
+        box_sum(&self.e, w, h, 1, &mut self.tmp, &mut self.e3);
+        box_sum(&self.var, w, h, 1, &mut self.tmp, &mut self.v3);
 
         // 3. Running average, restarted where the score says the scene changed.
         for i in 0..len {
-            let n = self.n25[i];
-            let k_box = (self.eb[i] / n).abs() / (self.vb[i] / (n * n)).sqrt();
+            let k_box = self.eb[i].abs() / self.vb[i].sqrt();
             let k_px = self.e[i].abs() / self.var[i].sqrt();
-            let keep = if k_px > PX_HI { 0.0 } else { ((T_HI - k_box) / (T_HI - T_LO)).clamp(0.0, 1.0) };
+            let u = self.e3[i] / self.v3[i].sqrt();
+            self.cup[i] = (self.cup[i] + u - CUSUM_K).max(0.0);
+            self.cdn[i] = (self.cdn[i] - u - CUSUM_K).max(0.0);
+            let keep = if k_px > PX_HI || self.cup[i] > p.cusum_h || self.cdn[i] > p.cusum_h {
+                0.0
+            } else {
+                ((T_HI - k_box) / (T_HI - T_LO)).clamp(0.0, 1.0)
+            };
+            if keep == 0.0 {
+                self.cup[i] = 0.0;
+                self.cdn[i] = 0.0;
+            }
             let n = (self.n[i] * keep + 1.0).min(p.wmax);
             self.n[i] = n;
             self.x[i] += self.e[i] / n;
@@ -306,6 +334,34 @@ mod tests {
         let ob = obj.iter().sum::<f32>() / obj.len() as f32;
         assert!(tr < 8.0, "trail error {tr:.1} dK");
         assert!(ob < 25.0, "moving object error {ob:.1} dK");
+    }
+
+    #[test]
+    fn moving_edges_catch_up_quickly() {
+        // A warm object moving 1 px per frame changes its edge pixels by only ~2 noise sigmas per
+        // frame. Without the CUSUM test those pixels keep averaging in the old background.
+        let band_error = |cusum_h: f32| {
+            let mut rng = Rng(4242);
+            let mut d = Denoiser::default();
+            let p = Preset { cusum_h, ..preset(1).unwrap() };
+            let mut errs = vec![];
+            for t in 0..200 {
+                let cx = 12.0 + (t as f32 - 100.0).max(0.0);
+                let (z, truth) = frame(&mut rng, Some(cx));
+                let y = d.process_with(&z, W, H, Some(p)).unwrap();
+                if t >= 105 && cx < 68.0 {
+                    // Inside the object, within 2.5 px of its edge.
+                    errs.push(rmse(&y, &truth, |i| {
+                        let r = (((i % W) as f32 - cx).powi(2) + ((i / W) as f32 - 31.0).powi(2)).sqrt();
+                        r > 2.5 && r <= 5.0
+                    }));
+                }
+            }
+            errs.iter().sum::<f32>() / errs.len() as f32
+        };
+        let (with, without) = (band_error(preset(1).unwrap().cusum_h), band_error(f32::INFINITY));
+        println!("edge band error: {with:.1} dK with CUSUM, {without:.1} dK without");
+        assert!(with < without * 0.93, "{with:.1} vs {without:.1}");
     }
 
     #[test]
