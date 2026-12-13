@@ -138,15 +138,17 @@ impl Thermal {
     }
 }
 
-/// Auto range that widens at once, so nothing clips, and narrows smoothly, so colours don't pump
-/// when something hot moves in or out of view.
+/// Auto range that widens quickly and narrows slowly, so colours don't pump when something hot
+/// moves in or out of view or a single pixel reads a little off. Widening instantly turned every
+/// stray noisy pixel into a one-second pulse of the background colour.
 #[derive(Default)]
 pub struct RangeSmoother {
     cur: Option<(f32, f32)>,
 }
 
 impl RangeSmoother {
-    /// Time constant for narrowing, in seconds.
+    /// Time constants for widening and narrowing, in seconds.
+    const TAU_UP: f32 = 0.15;
     const TAU: f32 = 1.0;
 
     pub fn reset(&mut self) {
@@ -159,9 +161,11 @@ impl RangeSmoother {
         let next = match self.cur {
             None => target,
             Some((l, h)) => {
-                let a = 1.0 - (-dt.clamp(0.0, 10.0) / Self::TAU).exp();
-                let l = if tl < l { tl } else { l + (tl - l) * a };
-                let h = if th > h { th } else { h + (th - h) * a };
+                let dt = dt.clamp(0.0, 10.0);
+                let up = 1.0 - (-dt / Self::TAU_UP).exp();
+                let down = 1.0 - (-dt / Self::TAU).exp();
+                let l = l + (tl - l) * if tl < l { up } else { down };
+                let h = h + (th - h) * if th > h { up } else { down };
                 (l, h)
             }
         };
@@ -232,11 +236,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn range_widens_at_once_and_narrows_slowly() {
+    fn range_widens_quickly_and_narrows_slowly() {
         let mut r = RangeSmoother::default();
         assert_eq!(r.update((20.0, 30.0), 0.03), (20.0, 30.0));
-        // A hand at 34 C enters: the top follows immediately.
-        assert_eq!(r.update((20.0, 34.0), 0.03), (20.0, 34.0));
+        // A hand at 34 C enters: the top follows within a few frames.
+        let mut h = 30.0;
+        for _ in 0..20 {
+            h = r.update((20.0, 34.0), 0.034).1;
+        }
+        assert!(h > 33.9, "{h}");
+        // A single stray frame only nudges it.
+        let mut r2 = RangeSmoother::default();
+        r2.update((20.0, 30.0), 0.03);
+        let (_, h2) = r2.update((20.0, 34.0), 0.034);
+        assert!(h2 < 31.0, "{h2}");
         // It leaves: the top drifts back rather than jumping.
         let (_, h) = r.update((20.0, 30.0), 0.034);
         assert!(h > 33.8 && h < 34.0, "{h}");

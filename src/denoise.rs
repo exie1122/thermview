@@ -54,6 +54,8 @@ pub struct Denoiser {
     g: Vec<f32>,
     tmp: Vec<f32>,
     diffs: Vec<f32>,
+    /// In-bounds pixels in each pixel's 5x5 window (fewer at the edges).
+    n25: Vec<f32>,
 }
 
 impl Denoiser {
@@ -77,6 +79,7 @@ impl Denoiser {
             for v in [&mut self.e, &mut self.var, &mut self.eb, &mut self.vb, &mut self.g, &mut self.tmp] {
                 v.resize(len, 0.0);
             }
+            self.n25 = (0..len).map(|i| window_count(i % w, i / w, w, h, 2)).collect();
             return Some(self.spatial(p.rk));
         }
 
@@ -102,12 +105,14 @@ impl Denoiser {
             self.e[i] = dk[i] as f32 - self.x[i];
             self.var[i] = s2 * (1.0 + 1.0 / self.n[i]);
         }
-        box_mean(&self.e, w, h, 2, &mut self.tmp, &mut self.eb);
-        box_mean(&self.var, w, h, 2, &mut self.tmp, &mut self.vb);
+        // Windows hold only in-bounds pixels, so edge pixels are judged on the samples they have.
+        box_sum(&self.e, w, h, 2, &mut self.tmp, &mut self.eb);
+        box_sum(&self.var, w, h, 2, &mut self.tmp, &mut self.vb);
 
         // 3. Running average, restarted where the score says the scene changed.
         for i in 0..len {
-            let k_box = self.eb[i].abs() / (self.vb[i] / 25.0).sqrt();
+            let n = self.n25[i];
+            let k_box = (self.eb[i] / n).abs() / (self.vb[i] / (n * n)).sqrt();
             let k_px = self.e[i].abs() / self.var[i].sqrt();
             let keep = if k_px > PX_HI { 0.0 } else { ((T_HI - k_box) / (T_HI - T_LO)).clamp(0.0, 1.0) };
             let n = (self.n[i] * keep + 1.0).min(p.wmax);
@@ -122,7 +127,10 @@ impl Denoiser {
     fn spatial(&mut self, rk: f32) -> Vec<f32> {
         let (w, h) = (self.w, self.h);
         let sig = self.sig.unwrap_or(0.0);
-        box_mean(&self.x, w, h, 1, &mut self.tmp, &mut self.g);
+        box_sum(&self.x, w, h, 1, &mut self.tmp, &mut self.g);
+        for i in 0..w * h {
+            self.g[i] /= window_count(i % w, i / w, w, h, 1);
+        }
         let mut out = vec![0f32; w * h];
         let mut wsp = [0f32; ((2 * RAD + 1) * (2 * RAD + 1)) as usize];
         for dy in -RAD..=RAD {
@@ -138,10 +146,16 @@ impl Denoiser {
                 let gc = self.g[i];
                 let (mut num, mut den) = (0f32, 0f32);
                 for dy in -RAD..=RAD {
-                    let yy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
+                    let yy = y as isize + dy;
+                    if yy < 0 || yy >= h as isize {
+                        continue;
+                    }
                     for dx in -RAD..=RAD {
-                        let xx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
-                        let j = yy * w + xx;
+                        let xx = x as isize + dx;
+                        if xx < 0 || xx >= w as isize {
+                            continue;
+                        }
+                        let j = yy as usize * w + xx as usize;
                         let d = self.g[j] - gc;
                         let wt = wsp[((dy + RAD) * (2 * RAD + 1) + dx + RAD) as usize] * (-d * d * inv).exp();
                         num += wt * self.x[j];
@@ -155,27 +169,26 @@ impl Denoiser {
     }
 }
 
-/// Mean over a (2r+1)^2 window, edges replicated.
-fn box_mean(src: &[f32], w: usize, h: usize, r: isize, tmp: &mut [f32], dst: &mut [f32]) {
-    let k = (2 * r + 1) as f32;
+/// Sum over the in-bounds part of a (2r+1)^2 window.
+fn box_sum(src: &[f32], w: usize, h: usize, r: isize, tmp: &mut [f32], dst: &mut [f32]) {
     for y in 0..h {
         for x in 0..w {
-            let mut s = 0.0;
-            for d in -r..=r {
-                s += src[y * w + (x as isize + d).clamp(0, w as isize - 1) as usize];
-            }
-            tmp[y * w + x] = s / k;
+            let (a, b) = ((x as isize - r).max(0) as usize, (x as isize + r).min(w as isize - 1) as usize);
+            tmp[y * w + x] = src[y * w + a..=y * w + b].iter().sum();
         }
     }
     for y in 0..h {
+        let (a, b) = ((y as isize - r).max(0) as usize, (y as isize + r).min(h as isize - 1) as usize);
         for x in 0..w {
-            let mut s = 0.0;
-            for d in -r..=r {
-                s += tmp[(y as isize + d).clamp(0, h as isize - 1) as usize * w + x];
-            }
-            dst[y * w + x] = s / k;
+            dst[y * w + x] = (a..=b).map(|yy| tmp[yy * w + x]).sum();
         }
     }
+}
+
+/// Number of in-bounds pixels in the (2r+1)^2 window around (x, y).
+fn window_count(x: usize, y: usize, w: usize, h: usize, r: isize) -> f32 {
+    let span = |c: usize, n: usize| ((c as isize + r).min(n as isize - 1) - (c as isize - r).max(0) + 1) as f32;
+    span(x, w) * span(y, h)
 }
 
 #[cfg(test)]
@@ -293,6 +306,33 @@ mod tests {
         let ob = obj.iter().sum::<f32>() / obj.len() as f32;
         assert!(tr < 8.0, "trail error {tr:.1} dK");
         assert!(ob < 25.0, "moving object error {ob:.1} dK");
+    }
+
+    #[test]
+    fn edges_are_not_noisier_than_the_middle() {
+        // Edge pixels have fewer neighbours, so a little more noise is expected, but they must not
+        // be mistaken for motion and restart their averages (that made the corners 12x noisier).
+        let mut rng = Rng(777);
+        let mut d = Denoiser::default();
+        let mut ys = vec![];
+        for t in 0..300 {
+            let (z, _) = frame(&mut rng, None);
+            let y = d.process(&z, W, H, 1).unwrap();
+            if t >= 100 {
+                ys.push(y);
+            }
+        }
+        let std_at = |i: usize| {
+            let m = ys.iter().map(|y| y[i]).sum::<f32>() / ys.len() as f32;
+            (ys.iter().map(|y| (y[i] - m).powi(2)).sum::<f32>() / ys.len() as f32).sqrt()
+        };
+        let middle: f32 = (20..40).map(|y| std_at(y * W + 40)).sum::<f32>() / 20.0;
+        let edge: f32 = (10..70).map(|x| std_at((H - 1) * W + x)).sum::<f32>() / 60.0;
+        let corners = [0, W - 1, (H - 1) * W, H * W - 1].map(std_at);
+        assert!(edge < middle * 1.8, "edge {edge:.1} vs middle {middle:.1}");
+        for c in corners {
+            assert!(c < middle * 3.5, "corner {c:.1} vs middle {middle:.1}");
+        }
     }
 
     /// Real frames: set THERMVIEW_DN_BIN to a file of little-endian u16 80x62 frames.
