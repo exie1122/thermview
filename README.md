@@ -4,6 +4,11 @@ A fast, minimal viewer for Meridian SenXor thermal cameras (MI0801/MI0802 80×62
 MI1602 160×120, MI0502 50×50) over USB or Wi-Fi, including Waveshare's ESP32-S3
 thermal modules. It replaces `SenXorEvkViewer`.
 
+![Live thermal view of a person waving](docs/thermview.gif)
+
+A recording from the Waveshare module with the rebuilt firmware: 29 fps, Filter Low, Inferno,
+at the sensor's own 80×62 pixels.
+
 ```
 thermview.exe           normal start, auto-connects to a SenXor
 thermview.exe --demo    built-in simulated sensor
