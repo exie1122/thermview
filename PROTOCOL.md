@@ -108,5 +108,5 @@ and from Waveshare's published source (`waveshareteam/Thermal-ESP32-Demo`).
 - Factory Wi-Fi defaults: hotspot `WSThermal` / `12345678` at `192.168.4.1`, station
   network `WSTEST` / `waveshare0755`. The REST server on port 80 serves `/info`.
 - Waveshare's firmware tops out near 7.5 fps over USB on an MI0802-M6S: it averages
-  frames and its USB path loses time to a race between cores. The rebuilt firmware in
-  `~/thermview-fw` reaches 29.4 fps (FIRMWARE.md there).
+  frames and its USB path loses time to a race between cores. The rebuilt firmware
+  ([thermview-firmware](https://github.com/exie1122/thermview-firmware)) reaches 29.4 fps.

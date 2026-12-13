@@ -5,9 +5,29 @@ MI1602 160×120, MI0502 50×50) over USB or Wi-Fi, including Waveshare's ESP32-S
 thermal modules. It replaces `SenXorEvkViewer`.
 
 ```
-target\release\thermview.exe           normal start, auto-connects to a SenXor
-target\release\thermview.exe --demo    built-in simulated sensor
+thermview.exe           normal start, auto-connects to a SenXor
+thermview.exe --demo    built-in simulated sensor
 ```
+
+## Setup
+
+What this was built and tested with: Waveshare's ESP32-S3 thermal camera module (SenXor MI0802,
+80×62) on Windows 11, over USB.
+
+1. Get Thermview: `thermview.exe` from
+   [Releases](https://github.com/exie1122/thermview/releases) (Windows x64, unsigned, so
+   SmartScreen may ask once), or build it (below).
+2. For the Waveshare module, flash the faster firmware and switch the module to USB mode:
+   follow the install steps in
+   [thermview-firmware](https://github.com/exie1122/thermview-firmware#install). It takes a few
+   minutes and keeps a full backup. The module goes from 7.7 to 29.4 fps and from 145 to 21 ms of
+   delay. Thermview also works with the stock firmware over USB, just slower. Wi-Fi is
+   implemented but has only been tested against a simulated camera.
+3. Plug the module in and start Thermview. It finds the camera by its USB ID and connects.
+   Filter Low or High for less noise; Smooth off shows the real pixels.
+
+Other SenXor boards (Meridian's EVKs) should connect the same way, but only the Waveshare module
+has been tested. Linux and macOS builds should work with `cargo build --release` but are untested.
 
 ## What it does
 
@@ -57,13 +77,13 @@ setting `BFI_OP_MODE` (NVS namespace `meridian`):
 Measured on an MI0802-M6S module over USB: 34 ms to connect, register writes
 acknowledged in about 12 ms. Waveshare's firmware gives 6 fps at its default divider and
 7.5 fps at full rate, capped by the averaging and filtering it runs on the ESP32. The
-rebuilt firmware in `~/thermview-fw` (see its FIRMWARE.md) gives 29.4 fps, the sensor's
-readout limit, with about 21 ms from the end of a capture to the frame on the PC.
+rebuilt firmware ([thermview-firmware](https://github.com/exie1122/thermview-firmware)) gives
+29.4 fps, the sensor's readout limit, with about 21 ms from the end of a capture to the frame
+on the PC.
 
-To switch modes, set `op_mode` in Waveshare's BluFi app, or with esptool: hold BOOT,
-press RESET, then write a settings image to `0x9000`
-(`esptool --port COMx write-flash 0x9000 nvs.bin`). `tools/nvs_set_str.py` adds the key
-to a backup of the settings partition.
+To switch modes, set `op_mode` in Waveshare's BluFi app, or write the setting with esptool as
+in the firmware's [install steps](https://github.com/exie1122/thermview-firmware#install)
+(`tools/nvs_set_str.py` there adds the key to a backup of the settings partition).
 
 ## Not ported
 
@@ -97,10 +117,21 @@ celsius = frames["dk"] / 10 - 273.15
 
 ## Build
 
+Needs Rust (stable, edition 2024).
+
 ```
-cargo build --release
+cargo build --release          # target/release/thermview.exe
 cargo test
 ```
 
+`cargo test --release -- --ignored` adds two tests that need inputs: `real_camera` talks to a
+connected module (`THERMVIEW_PORT=COM3`), `recorded_frames` runs the denoiser over a file of raw
+80×62 frames (`THERMVIEW_DN_BIN`, u16 little-endian deci-Kelvin, frame after frame).
+
 Protocol notes are in [PROTOCOL.md](PROTOCOL.md). Palettes: Inferno and Magma from
 matplotlib (CC0), Turbo from Google (Apache-2.0); see `tools/gen_palettes.py`.
+
+## License
+
+MIT, see [LICENSE](LICENSE). SenXor is Meridian Innovation's trademark; this project isn't
+affiliated with Meridian or Waveshare.
