@@ -10,8 +10,8 @@ A recording from the Waveshare module with the rebuilt firmware: 29 fps, Filter 
 at the sensor's own 80×62 pixels.
 
 ```
-thermview.exe           normal start, auto-connects to a SenXor
-thermview.exe --demo    built-in simulated sensor
+thermview           normal start, auto-connects to a SenXor
+thermview --demo    built-in simulated sensor
 ```
 
 ## Setup
@@ -50,8 +50,8 @@ has been tested. Linux builds should work with `cargo build --release` but are u
   what just moved. On the MI0801 at 29 fps this takes raw noise of 3.4 K per frame to about 0.15 K
   (Low) or 0.09 K (High) frame to frame, in under 1 ms per frame. Recordings keep the raw frames.
 - Snapshot (`S`): PNG of the image plus CSV of temperatures in °C.
-- Record (`R`): raw frames to a `.tvraw` file. `P` cycles palettes, `Ctrl+C` copies the image.
-- Files go to `Pictures\Thermview`.
+- Record (`R`): raw frames to a `.tvraw` file. `P` cycles palettes, `Ctrl+C` (`Cmd+C` on macOS) copies the image.
+- Files go to `Pictures\Thermview` in your user folder (`~/Pictures/Thermview` on macOS and Linux).
 
 ## Why it is faster than the vendor viewer
 
@@ -125,12 +125,13 @@ celsius = frames["dk"] / 10 - 273.15
 Needs Rust (stable, edition 2024).
 
 ```
-cargo build --release          # target/release/thermview.exe
+cargo build --release          # target/release/thermview (thermview.exe on Windows)
+cargo install --path .         # or: build and copy it to ~/.cargo/bin, which is on your PATH
 cargo test
 ```
 
 `cargo test --release -- --ignored` adds two tests that need inputs: `real_camera` talks to a
-connected module (`THERMVIEW_PORT=COM3`), `recorded_frames` runs the denoiser over a file of raw
+connected module (`THERMVIEW_PORT=COM3`, or `/dev/cu.usbmodem…` on macOS), `recorded_frames` runs the denoiser over a file of raw
 80×62 frames (`THERMVIEW_DN_BIN`, u16 little-endian deci-Kelvin, frame after frame).
 
 Protocol notes are in [PROTOCOL.md](PROTOCOL.md). Palettes: Inferno and Magma from
